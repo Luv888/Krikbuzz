@@ -1,0 +1,53 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# Everything here is on the free plan. Do not change a `plan` without checking its price.
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: docker
+    plan: free
+    region: singapore
+    # Exactly one. A second instance would need the Redis bus, which is not built.
+    numInstances: 1
+    healthCheckPath: /api/health
+    # Deploy a commit only after GitHub Actions has passed.
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: krikbuzz-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      # Render asks for these when the Blueprint is created. They are never stored in git.
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      # Optional: used when Gemini fails or its daily budget is spent.
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_FALLBACK_MODEL
+        value: gemini-3.5-flash-lite
+      # The free database has 256 MB of memory, and every connection costs some.
+      - key: DATABASE_POOL_MAX
+        value: "6"
+      # A little faster than the usual 2500, so a slow moment on 0.1 CPU stays under the 3 seconds
+      # allowed between two balls.
+      - key: BALL_INTERVAL_MS
+        value: "2300"
+      # Measured on the live server: the visitor's address is the third from the right in
+      # X-Forwarded-For. See docs/DEPLOY.md.
+      - key: TRUST_PROXY_HOPS
+        value: "3"
+
+databases:
+  - name: krikbuzz-db
+    plan: free
+    region: singapore
+    postgresMajorVersion: "17"
+    databaseName: krikbuzz
+    user: krikbuzz
+    # No connections from outside Render. Opened for one IP address only while moving the data.
+    ipAllowList: []

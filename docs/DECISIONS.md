@@ -1,0 +1,59 @@
+# Decisions
+
+Here is what I chose and why I went with it
+
+- **TypeScript 6.0 and not 7** because `typescript-eslint` 8 only supports TypeScript below 6.1
+- **The shared package exports TypeScript source** so Vite Vitest tsx and esbuild all read it directly with no build order to manage. esbuild bundles it into the server for production
+- **Migrations run when the server boots** behind a transaction scoped advisory lock so overlapping deploys stay safe. I can set `MIGRATE_ON_START=false` to run them by hand
+- **Unreadable or oversized request bodies return 400** because the contract does not list 413
+- **Signup returns 201** since the contract names no status and a new account is a created resource
+- **I identify players by name** and keep names unique within a match. It keeps balls and commentary easy to read
+- **A no ball is worth one extra** and I do not model byes run off a no ball
+- **After a run out the new batter takes the dismissed batter spot** once completed runs are counted. I do not model batters crossing mid run
+- **I round up a fifth of the overs** so 7 over innings still work with five bowlers
+- **Lease expiry uses only the Postgres clock** with `clock_timestamp()` so clock differences between instances do not matter. It lasts 1.8 s and renews every 0.5 s on its own timer so it can be shorter than the gap between balls. The ball transaction checks ownership and expiry under the row lock so a stale owner can never write. After a hard crash a standby takes over in 1.5 to 1.9 s which I measured. A graceful stop releases it right away
+- **A new run starts lazily inside the transaction of its first ball** so the final score stays up for one ball interval with still no longer pause
+- **I use `Math.random` in production and not a per match seed** because this repo is readable and a known seed would let someone predict every over. My tests pass in a seeded generator
+- **Starting a completed match plays a new run** instead of throwing an error and `seq` keeps going
+- **`GET /balls` streams in pages of 500** so it can return every ball without holding them all in memory
+- **Bad WebSocket requests close after the upgrade** with code 4400 or 4404 because browsers cannot read the HTTP status of a refused upgrade
+- **Replay ends on a synchronous step** with no `await` between the last look at the memory log and the switch to `live` so no ball can slip through. Each client has a `pending` buffer to cover the async database reads
+- **The hub checks Postgres when a watched match is silent for 3 s** so it catches a lost last ball and keeps viewers fed when two deploys overlap without Redis
+- **Replays can use at most 4 database connections** so a reconnect rush cannot starve the simulator
+- **A first visit loads the last 60 balls** and not the whole history. After that the client only accepts a ball if it is `lastSeq + 1` so reconnects duplicates and gaps all follow one rule
+- **The client checks a silent socket with REST after 5 s** because browsers hide pings and a phone socket can be dead while looking open
+- **While a reader is scrolled down the feed stays frozen** and a button offers the new balls. This works in every browser unlike CSS scroll anchoring
+- **The contract test has groups** where the default runs all of section 3 and `--only` runs a few groups and prints what it skipped
+- **During the second innings innings 1 always means this run** and stays locked. The next run first over only opens once the result is known for one ball interval because the API contract has no field for a run
+- **Fans with equal points correct picks and time share a rank** and everyone scored by the same over gets the same time
+- **The leaderboard also lists fans still waiting for their first over** with 0 points. REST returns the top 100 and the broadcast sends the top 10
+- **Only the visible panel mounts in the web client** so a phone watching the feed does not reload the scorecard on every ball
+- **Every chat attempt counts toward the rate limit** including blocked and invalid ones. Refused 429 attempts do not count or an impatient fan would lock themselves out forever
+- **My word filter is narrow on purpose** so some words count only as whole words because Harshit and Gandhi contain swear words. I never block chhakka because it means a six. The LLM layer handles context
+- **If all rechecks fail the message stays** because it already passed my word filter
+- **I track my own LLM budgets** and not the provider ones. I stop before the limit and save 40% for people who are waiting on chat and questions so commentary cannot eat it all up
+- **A template line is stored with the ball** and AI only upgrades it. The brief asks for a template after about 8 s with no result so saving it right away means a crash or restart can never leave a ball blank. The `commentary` message still goes out once per ball and innings summaries work the same way
+- **Summaries use placeholders instead of a number check** because just checking if a number exists in the facts would still allow saying Solanki scored 167 when 167 is the team total
+- **I do not use LLM rewording for Ask** since the brief makes it optional and it would only add delay and risk for no new info
+- **I use `gemini-3.1-flash-lite` first then `gemini-3.5-flash-lite` and Groq `openai/gpt-oss-20b` last** based on docs checked on 2026-12-26. In a small test of 6 requests each 3.1 answered in 0.65 to 1.0 s with one timeout while 3.5 took 0.8 to 4.2 s which was too slow for the 1.2 s chat check. 3.1 has an earliest shutdown date of 2027-05-07 and Groq shut down its Llama models in August 2026. Gemini does not publish its free limits but the error message said 500 requests a day for 3.1 counted from midnight in California. I stop at 400 because my counter resets on restart
+- **Commentary uses a list of allowed words instead of forbidden ones** because banning covers edge and keeper one by one never ends and even my own templates had made up details. The list goes inside the prompt. In my last test 36 of 42 real lines passed and the refused ones had stuff like another four or the umpire
+- **I call Gemini with `store: false`** so fan messages are not saved as conversations
+- **No `upgrade-insecure-requests` in my security policy** even though Helmet adds it by default. It made the page blank in every browser over plain http like by IP address and it gains nothing since all my assets are relative
+- **Browser tests run in Chromium and WebKit** because both bugs in phase 10 the blank page and a crash leaving chat depended on the browser. Every test also fails on any uncaught page error
+- **The scoreboard is sticky only on screens at least 512 px tall** or it would cover most of a phone in landscape
+- **The theme follows the system until the fan picks one** and I save that choice in the browser
+- **I pack the score snapshot** into 50 bytes instead of about 610 and rebuild it when reading in `score-codec.ts`. I do not store template commentary either since it comes from the ball. Together that is 226 bytes per ball with indexes instead of 898. The API returns the same fields and I compared 10,000 balls before and after. If a template changes wording old template lines change with it
+- **I host on Render free plan in Singapore** with one web service and one Postgres. It sleeps with no traffic so the client sends a small message every 4 minutes while someone watches
+- **I hash passwords one at a time** because on a tenth of a CPU hashing many at once would slow down the live feed. A rush of signups just waits in line
+- **I log failed queries without their values** since values can hold emails password hashes or chat texts
+- **Moving the database loads rows in batches into tables that already have indexes** because the normal way of building indexes at the end ran a 256 MB Postgres out of memory
+- **I bundle the server into one file and run with one garbage collection thread** after profiling with 0.1 CPU. Start time dropped from 27 to 9 s and the ball list became about twice as fast
+- **The match gets right of way over heavy work** in `right-of-way.ts`. A password hash or a page of a long ball list does not start while a ball is being bowled or right before one is due. I found this on the live server when a burst of signups delayed two balls to 3.7 and 3.8 s on a tenth of a CPU
+- **On Render a ball comes every 2.3 s instead of 2.5 s** to give me more room below the 3 second limit on a slow processor
+- **I do not use a build filter on Render** because skipping docs and tests seemed nice at first but a push whose last commit was docs skipped the code commits under it. An extra deploy is just a short pause while a missed one is hard to spot
+- **Commentary waits for six balls** and can take 20 s instead of the 8 s in the brief. Smaller batches burned through the free daily budget in an hour. Nobody waits for it anyway because the template line is already there
+- **I count budgets in memory** so a restart resets them. If that goes past the provider limit its 429 pauses me
+- **The service worker stores zero API answers** and the offline scorecard is a separate dated copy in localStorage that only shows up when nothing can load
+- **I wrote my own 50 line service worker** instead of using a plugin because it only needs to cache a list of files with hashes in their names
+- **The win chance is a simple formula with three fitted numbers and not AI** and I label it Estimate. On 600 simulated matches it was not fitted on it guessed 9 30 50 68 and 91% on average in five groups and 9 27 44 67 and 92% actually happened
+- **Over recaps and suggested questions are code and not AI** so they cost nothing and never get numbers wrong. A test runs every suggestion through the real answer code at many points across whole matches
